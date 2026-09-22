@@ -57,6 +57,20 @@ var Scopes = []string{
 	"messages:read", "analytics:read", "suppressions:read", "suppressions:write",
 	"webhooks:read", "webhooks:write", "team:read", "streams:read",
 	"streams:write", "templates:read", "templates:write",
+	// The address book, lists included; and, separately, the right to MAIL it.
+	"contacts:read", "contacts:write", "broadcasts:read", "broadcasts:write",
+}
+
+// ConsentSources is where permission to mail a contact came from. One is
+// required on every write that creates a contact — it is what makes a list
+// operational rather than bought.
+var ConsentSources = []string{"signed_up", "customer", "imported_with_consent"}
+
+// BroadcastStatuses is the broadcast lifecycle: draft → scheduled → sending →
+// sent, with paused and canceled off to the side. Only a draft can be edited or
+// deleted.
+var BroadcastStatuses = []string{
+	"draft", "scheduled", "sending", "paused", "sent", "canceled",
 }
 
 // ---------------------------------------------------------------------------
@@ -235,11 +249,72 @@ type Usage struct {
 	Delivered   int    `json:"delivered"`
 	Bounced     int    `json:"bounced"`
 	Complained  int    `json:"complained"`
+	// Verifications started. Its own figure because it is its own allowance: a
+	// verification spends an email AND a verification, so an account can meet
+	// either ceiling first and Sent alone cannot say which is closer.
+	Verifications int `json:"verifications"`
+	// Addresses examined, against monthlyValidations. A third meter again.
+	Validations int `json:"validations"`
 	// Nil while nothing has been sent — not zero, which would be a claim.
 	DeliveryRate  *float64   `json:"deliveryRate"`
 	ComplaintRate *float64   `json:"complaintRate"`
 	BounceRate    *float64   `json:"bounceRate"`
 	Days          []UsageDay `json:"days"`
+}
+
+// ---------------------------------------------------------------------------
+// Verify
+// ---------------------------------------------------------------------------
+
+// Verification is a started verification: the handle, and the budget it begins
+// with.
+type Verification struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	// MessageID is the mail the code went out on, for correlating with the log.
+	MessageID string `json:"messageId,omitempty"`
+	// Replayed is true when an idempotency key answered from an earlier start.
+	Replayed          bool   `json:"replayed,omitempty"`
+	AttemptsRemaining int    `json:"attemptsRemaining"`
+	Sends             int    `json:"sends"`
+	MaxSends          int    `json:"maxSends"`
+	ExpiresAt         string `json:"expiresAt"`
+	ResendAfter       string `json:"resendAfter"`
+}
+
+// VerificationCheck is the answer to a check.
+//
+// Status "pending" means the code was WRONG and there are attempts left. It
+// arrives as a 200, not an error, so a mistyped digit does not read as failure.
+type VerificationCheck struct {
+	ID                string `json:"id"`
+	Status            string `json:"status"`
+	ApprovedAt        string `json:"approvedAt,omitempty"`
+	AttemptsRemaining int    `json:"attemptsRemaining,omitempty"`
+}
+
+// VerificationStatus is where a verification got to.
+type VerificationStatus struct {
+	ID                string `json:"id"`
+	Status            string `json:"status"`
+	AttemptsRemaining int    `json:"attemptsRemaining"`
+	Sends             int    `json:"sends"`
+	MaxSends          int    `json:"maxSends"`
+	ExpiresAt         string `json:"expiresAt"`
+	ApprovedAt        string `json:"approvedAt"`
+	CreatedAt         string `json:"createdAt"`
+	MessageID         string `json:"messageId"`
+}
+
+// VerificationSettings is the branding on every code.
+type VerificationSettings struct {
+	BrandName string `json:"brandName"`
+	// The account's default code length, 4-8. A per-request value still wins.
+	CodeLength int `json:"codeLength"`
+	// LogoURL is the public URL a recipient's mail client fetches — not a
+	// storage key, which is ours and may change.
+	LogoURL       string `json:"logoUrl"`
+	LogoUpdatedAt string `json:"logoUpdatedAt,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -289,11 +364,19 @@ type CreatedDomain struct {
 
 // RecordCheck is one record's result from a verification run.
 type RecordCheck struct {
-	Record   string `json:"record"`
-	Name     string `json:"name"`
-	Required bool   `json:"required"`
-	Status   string `json:"status"`
-	Detail   string `json:"detail"`
+	Record string `json:"record"`
+	Name   string `json:"name"`
+	// Required reports whether this record gates verification. Only DKIM does.
+	Required bool `json:"required"`
+	// Importance is how much the record's absence costs you, which is a
+	// different question from whether it gates: "required", "recommended" or
+	// "optional". SPF and DMARC are recommended — neither is needed for our
+	// mail to authenticate as your domain, and both affect whether it reaches
+	// an inbox. Gmail and Yahoo have required DMARC from bulk senders since
+	// February 2024 and count its absence against everyone else.
+	Importance string `json:"importance"`
+	Status     string `json:"status"`
+	Detail     string `json:"detail"`
 }
 
 // DomainVerification is POST /v1/domains/:id/verify.
@@ -732,4 +815,183 @@ type Invoice struct {
 type InvoiceDetail struct {
 	Invoice
 	Supplier json.RawMessage `json:"supplier"`
+}
+
+// ---------------------------------------------------------------------------
+// Contacts and lists
+// ---------------------------------------------------------------------------
+
+// Contact is one person in the address book.
+type Contact struct {
+	ID    string  `json:"id"`
+	Email string  `json:"email"`
+	Name  *string `json:"name"`
+	// Fields are merge fields. Strings only; names are letters, digits and
+	// underscores, so every one is usable as a template variable.
+	Fields        map[string]string `json:"fields"`
+	ConsentSource string            `json:"consentSource"`
+	ConsentAt     string            `json:"consentAt"`
+	// Suppressed is true when a send to this address would be refused on some
+	// stream. Read from the suppression list on every request, never stored on
+	// the contact, so an unsubscribe shows here the moment it happens.
+	Suppressed         bool     `json:"suppressed"`
+	SuppressionReasons []string `json:"suppressionReasons"`
+	CreatedAt          string   `json:"createdAt"`
+	UpdatedAt          string   `json:"updatedAt"`
+}
+
+// ContactDetail is GET /v1/contacts/:id: the contact, with the lists it is on.
+type ContactDetail struct {
+	Contact
+	Lists []ContactListRef `json:"lists"`
+}
+
+// ContactListRef names a list without its counts.
+type ContactListRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ImportContactsResult is the per-row report from POST /v1/contacts/import.
+type ImportContactsResult struct {
+	Created int `json:"created"`
+	// Updated rows were already in the book: a name given replaces the old one,
+	// fields merge over the old ones, and the original consent record stands.
+	Updated int `json:"updated"`
+	// Invalid rows were not addresses, reported by their index in the request.
+	Invalid []ImportInvalidRow `json:"invalid"`
+	// OverLimit counts new rows past the plan's contact limit. They were NOT
+	// imported — check this.
+	OverLimit int `json:"overLimit"`
+	// Suppressed counts imported rows whose address is suppressed. Imported and
+	// counted, never dropped silently.
+	Suppressed int `json:"suppressed"`
+	// AddedToList is nil when no list was given.
+	AddedToList *int `json:"addedToList"`
+	// LimitMessage is set only when OverLimit is not zero.
+	LimitMessage string `json:"limitMessage,omitempty"`
+}
+
+// ImportInvalidRow is one row an import could not use.
+type ImportInvalidRow struct {
+	Index  int    `json:"index"`
+	Email  string `json:"email"`
+	Reason string `json:"reason"`
+}
+
+// ContactList is a named grouping of contacts, and what a broadcast is sent to.
+type ContactList struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description *string `json:"description"`
+	MemberCount int     `json:"memberCount"`
+	CreatedAt   string  `json:"createdAt"`
+	UpdatedAt   string  `json:"updatedAt"`
+}
+
+// AddListMembersResult is the answer to POST /v1/lists/:id/members.
+type AddListMembersResult struct {
+	Added int `json:"added"`
+	// AlreadyMembers were on the list already. Counted, not refused.
+	AlreadyMembers int `json:"alreadyMembers"`
+	// NotFound is the ids that name no contact on this account, exactly as given.
+	NotFound []string `json:"notFound"`
+}
+
+// ---------------------------------------------------------------------------
+// Broadcasts
+// ---------------------------------------------------------------------------
+
+// Broadcast is one message to every contact on a list.
+type Broadcast struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	// PauseReason says why it is paused — e.g. paused_by_user or daily_limit —
+	// or, for list_deleted and rejected_in_review, why it was canceled. The
+	// QUALITY pauses, high_bounce_rate and high_complaint_rate, cannot be
+	// resumed.
+	PauseReason *string `json:"pauseReason"`
+	// ReviewState is not_required, pending, approved or rejected. An account's
+	// first broadcast to more than 1,000 people waits in pending for a person.
+	ReviewState string `json:"reviewState"`
+	// List is nil once the list has been deleted.
+	List *BroadcastList `json:"list"`
+	// Stream is the stream slug. Never the transactional stream.
+	Stream      string             `json:"stream"`
+	From        string             `json:"from"`
+	ReplyTo     *string            `json:"replyTo"`
+	Template    *BroadcastTemplate `json:"template"`
+	Subject     *string            `json:"subject"`
+	HTML        *string            `json:"html"`
+	Text        *string            `json:"text"`
+	ScheduledAt *string            `json:"scheduledAt"`
+	StartedAt   *string            `json:"startedAt"`
+	FinishedAt  *string            `json:"finishedAt"`
+	// Progress is counted by the send as it goes. Poll Broadcasts.Get to follow it.
+	Progress  BroadcastProgress `json:"progress"`
+	CreatedAt string            `json:"createdAt"`
+	UpdatedAt string            `json:"updatedAt"`
+}
+
+// BroadcastList is the list a broadcast goes to.
+type BroadcastList struct {
+	ID          string  `json:"id"`
+	Name        *string `json:"name"`
+	MemberCount int     `json:"memberCount"`
+}
+
+// BroadcastTemplate is the template a broadcast renders.
+type BroadcastTemplate struct {
+	ID   string  `json:"id"`
+	Name *string `json:"name"`
+}
+
+// BroadcastProgress is what the send has done so far.
+type BroadcastProgress struct {
+	// Targeted is the list's size when sending started — zero until then.
+	// Progress, not the finish line: wait for Status to leave "sending" rather
+	// than for the sums to meet.
+	Targeted int `json:"targeted"`
+	Accepted int `json:"accepted"`
+	// Suppressed recipients were skipped because the address is suppressed.
+	Suppressed int `json:"suppressed"`
+	Failed     int `json:"failed"`
+	// Failures says why the failed ones failed, as reason → count — e.g.
+	// "missing_field:plan".
+	Failures map[string]int `json:"failures"`
+}
+
+// BroadcastDetail is GET /v1/broadcasts/:id, which adds what became of the
+// mail — read from the messages themselves, so it is the same answer the
+// message log gives.
+type BroadcastDetail struct {
+	Broadcast
+	Delivery BroadcastDelivery `json:"delivery"`
+}
+
+// BroadcastDelivery counts a broadcast's messages by outcome.
+type BroadcastDelivery struct {
+	InFlight   int `json:"inFlight"`
+	Delivered  int `json:"delivered"`
+	Bounced    int `json:"bounced"`
+	Complained int `json:"complained"`
+	Failed     int `json:"failed"`
+	// Unsubscribed counts recipients who pressed the link in this broadcast.
+	Unsubscribed int `json:"unsubscribed"`
+}
+
+// BroadcastTestResult is one address's outcome from Broadcasts.Test.
+type BroadcastTestResult struct {
+	To string `json:"to"`
+	// ID is the msg_ id of the test message, when it was accepted.
+	ID string `json:"id,omitempty"`
+	// Error says why it was not — e.g. a merge field with no value.
+	Error *BroadcastTestError `json:"error,omitempty"`
+}
+
+// BroadcastTestError is a refused test send.
+type BroadcastTestError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
 }

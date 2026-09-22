@@ -339,6 +339,75 @@ the bytes we sent, not the object they decode to. This is the single most common
 The signing secret is the one returned once when the endpoint was created. It is shown exactly once
 and is not retrievable afterwards.
 
+## Contacts and broadcasts
+
+A broadcast is one message to every contact on a list — for **operational mail to your own users**
+(outage notices, terms changes, release notes), never marketing. Every contact records where
+permission to mail them came from (`Consent`), and a send skips anybody on the suppression list.
+
+```go
+ctx := context.Background()
+
+// 1. A list, and your users on it. Up to 1,000 rows per import call, merged by address.
+customers, err := ph.Lists.Create(ctx, posthaste.CreateListParams{Name: "Customers"}, nil)
+if err != nil {
+	return err
+}
+
+report, err := ph.Contacts.Import(ctx, posthaste.ImportContactsParams{
+	Contacts: []posthaste.ImportContactRow{
+		{Email: "ada@example.com", Name: "Ada", Fields: map[string]string{"plan": "pro"}},
+		{Email: "grace@example.com", Name: "Grace"},
+	},
+	Consent: "customer",
+	ListID:  customers.ID,
+}, nil)
+if err != nil {
+	return err
+}
+// Bad rows come back by index rather than failing the batch; rows past your plan's limit are counted.
+log.Println(report.Created, report.Updated, len(report.Invalid), report.OverLimit)
+
+// 2. A draft. Nothing is sent yet. Merge {{name}}, {{email}} or any contact field.
+draft, err := ph.Broadcasts.Create(ctx, posthaste.CreateBroadcastParams{
+	Name:    "September outage notice",
+	ListID:  customers.ID,
+	From:    "Acme <status@example.com>",
+	Subject: "We were down for 20 minutes",
+	Text:    "Hi {{name}}, here is what happened.",
+}, nil)
+if err != nil {
+	return err
+}
+
+// 3. Send it — now, or set ScheduledAt for later.
+if _, err := ph.Broadcasts.Send(ctx, draft.ID, posthaste.SendBroadcastParams{}, nil); err != nil {
+	return err
+}
+
+// 4. The mail goes out in the background. Poll for progress.
+for {
+	b, err := ph.Broadcasts.Get(ctx, draft.ID, nil)
+	if err != nil {
+		return err
+	}
+	log.Println(b.Status, b.Progress.Accepted, "/", b.Progress.Targeted, b.Delivery.Delivered)
+	if b.Status != "scheduled" && b.Status != "sending" {
+		break // "sent" — or "paused", with b.PauseReason saying why
+	}
+	time.Sleep(5 * time.Second)
+}
+```
+
+`ListID` and `ListIDs` are the wire's `list` and `lists`. A broadcast paused for `high_bounce_rate`
+or `high_complaint_rate` **cannot be resumed** (`ErrConflict`, type `quality_pause`): cancel it,
+clean the list, and send a new one. An account's first broadcast to more than 1,000 people waits
+with `ReviewState` `"pending"` until we have looked at it.
+
+`Send` and `Resume` are **not** retried automatically and `Pause` and `Cancel` are. None of them can
+send twice — the state change is guarded server-side — but a retried `Send` after a lost response
+would come back `not_a_draft` and hide the success, so read `Get` instead.
+
 ## Every method
 
 ```text
@@ -390,6 +459,44 @@ Templates.Delete(ctx, id, opts)                   DELETE /v1/templates/:id
 Streams.List(ctx, opts)                           GET    /v1/streams
 Streams.Create(ctx, slug, name, opts)             POST   /v1/streams
 
+Verifications.Start(ctx, params, opts)            POST   /v1/verifications
+Verifications.Check(ctx, id, code, opts)          POST   /v1/verifications/:id/check
+Verifications.Resend(ctx, id, to, opts)           POST   /v1/verifications/:id/resend
+Verifications.Cancel(ctx, id, opts)               POST   /v1/verifications/:id/cancel
+Verifications.Get(ctx, id, opts)                  GET    /v1/verifications/:id
+Verifications.Settings(ctx, opts)                 GET    /v1/verifications/settings
+Verifications.UpdateSettings(ctx, params, opts)   PUT    /v1/verifications/settings
+
+Contacts.List(ctx, params, opts)                  GET    /v1/contacts
+Contacts.All(ctx, params, opts)                   GET    /v1/contacts         (all pages)
+Contacts.ListAll(ctx, params, max, opts)          GET    /v1/contacts         (all pages)
+Contacts.Create(ctx, params, opts)                POST   /v1/contacts
+Contacts.Import(ctx, params, opts)                POST   /v1/contacts/import
+Contacts.Get(ctx, id, opts)                       GET    /v1/contacts/:id
+Contacts.Update(ctx, id, params, opts)            PATCH  /v1/contacts/:id
+Contacts.Delete(ctx, id, opts)                    DELETE /v1/contacts/:id
+
+Lists.List(ctx, opts)                             GET    /v1/lists            (not paged)
+Lists.Create(ctx, params, opts)                   POST   /v1/lists
+Lists.Get(ctx, id, opts)                          GET    /v1/lists/:id
+Lists.Update(ctx, id, params, opts)               PATCH  /v1/lists/:id
+Lists.Delete(ctx, id, opts)                       DELETE /v1/lists/:id
+Lists.AddMembers(ctx, id, contactIDs, opts)       POST   /v1/lists/:id/members
+Lists.RemoveMember(ctx, id, contactID, opts)      DELETE /v1/lists/:id/members/:contactId
+
+Broadcasts.List(ctx, params, opts)                GET    /v1/broadcasts
+Broadcasts.All(ctx, params, opts)                 GET    /v1/broadcasts       (all pages)
+Broadcasts.ListAll(ctx, params, max, opts)        GET    /v1/broadcasts       (all pages)
+Broadcasts.Create(ctx, params, opts)              POST   /v1/broadcasts
+Broadcasts.Get(ctx, id, opts)                     GET    /v1/broadcasts/:id
+Broadcasts.Update(ctx, id, params, opts)          PATCH  /v1/broadcasts/:id
+Broadcasts.Delete(ctx, id, opts)                  DELETE /v1/broadcasts/:id
+Broadcasts.Send(ctx, id, params, opts)            POST   /v1/broadcasts/:id/send
+Broadcasts.Pause(ctx, id, opts)                   POST   /v1/broadcasts/:id/pause
+Broadcasts.Resume(ctx, id, opts)                  POST   /v1/broadcasts/:id/resume
+Broadcasts.Cancel(ctx, id, opts)                  POST   /v1/broadcasts/:id/cancel
+Broadcasts.Test(ctx, id, to, opts)                POST   /v1/broadcasts/:id/test
+
 APIKeys.List(ctx, params, opts)                   GET    /v1/api-keys
 APIKeys.All(ctx, params, opts)                    GET    /v1/api-keys         (all pages)
 APIKeys.ListAll(ctx, params, max, opts)           GET    /v1/api-keys         (all pages)
@@ -406,9 +513,16 @@ Billing.Invoice(ctx, id, opts)                    GET    /v1/billing/invoices/:i
 
 The surface matches the [TypeScript](https://posthastemail.dev/docs/sdk) and
 [Python](https://posthastemail.dev/docs/python) SDKs method for method, so a team running more than
-one does not have to hold several mental models. `Templates.List` and `Streams.List` take no
-pagination arguments because those endpoints do not page — inventing an `All` for them would imply a
-cursor that does not exist.
+one does not have to hold several mental models. `Templates.List`, `Streams.List` and `Lists.List`
+take no pagination arguments because those endpoints do not page — inventing an `All` for them would
+imply a cursor that does not exist.
+
+`Verifications.Check` **returns no error for a wrong code** — a nil `err` with `Status` `"pending"`
+and the attempts left, because a mistyped digit is the commonest outcome in the product and this
+client returns an error for every 4xx. It does return one for a `409`, which is terminal: expired,
+cancelled, already used, or out of attempts. Only `Start` is retried, and only when
+`StartVerification.IdempotencyKey` is set; a blind retry would mail a second code that supersedes
+the one the user is at that moment typing in.
 
 **Deliberately absent:** creating and revoking API keys, and everything else that requires a
 signed-in person rather than a key — checkout, plan changes, profile edits, team management. Those

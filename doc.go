@@ -21,7 +21,7 @@ tells the two apart without you reading an HTTP status you never see.
 
 # Authentication
 
-A ph_live_… or ph_test_… key, sent as a bearer token. It is server-side only: a
+A ph_live_… key, sent as a bearer token. It is server-side only: a
 key carries no user identity and must never reach a browser.
 
 The key is never printed. It is not in fmt.Sprintf("%+v", client), not in any

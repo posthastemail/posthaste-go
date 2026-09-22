@@ -29,7 +29,7 @@ const (
 
 	// Version is kept in step with the module tag — it is the only place the
 	// version is stated twice.
-	Version = "0.1.0"
+	Version = "0.2.0"
 
 	defaultTimeout       = 30 * time.Second
 	defaultMaxRetries    = 2

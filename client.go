@@ -35,16 +35,21 @@ import (
 // DNS records handed out on domain verification contain no MX, so nothing would
 // arrive.
 type Client struct {
-	Account      *AccountService
-	APIKeys      *APIKeysService
-	Billing      *BillingService
-	Domains      *DomainsService
-	Emails       *EmailsService
-	Messages     *MessagesService
-	Streams      *StreamsService
-	Suppressions *SuppressionsService
-	Templates    *TemplatesService
-	Webhooks     *WebhooksService
+	Account       *AccountService
+	Addresses     *AddressesService
+	APIKeys       *APIKeysService
+	Billing       *BillingService
+	Broadcasts    *BroadcastsService
+	Contacts      *ContactsService
+	Domains       *DomainsService
+	Emails        *EmailsService
+	Lists         *ListsService
+	Messages      *MessagesService
+	Streams       *StreamsService
+	Suppressions  *SuppressionsService
+	Templates     *TemplatesService
+	Verifications *VerificationsService
+	Webhooks      *WebhooksService
 
 	http *httpClient
 }
@@ -121,7 +126,7 @@ func WithUserAgent(ua string) Option {
 
 // New builds a client for the hosted API.
 //
-// apiKey is a ph_live_… or ph_test_… key, sent as a bearer token. It is
+// apiKey is a ph_live_… key, sent as a bearer token. It is
 // server-side only: a key carries no user identity and must never reach a
 // browser.
 func New(apiKey string, opts ...Option) (*Client, error) {
@@ -167,14 +172,19 @@ func New(apiKey string, opts ...Option) (*Client, error) {
 
 	client := &Client{http: transport}
 	client.Account = &AccountService{http: transport}
+	client.Addresses = &AddressesService{http: transport}
 	client.APIKeys = &APIKeysService{http: transport}
 	client.Billing = &BillingService{http: transport}
+	client.Broadcasts = &BroadcastsService{http: transport}
+	client.Contacts = &ContactsService{http: transport}
 	client.Domains = &DomainsService{http: transport}
 	client.Emails = &EmailsService{http: transport}
+	client.Lists = &ListsService{http: transport}
 	client.Messages = &MessagesService{http: transport}
 	client.Streams = &StreamsService{http: transport}
 	client.Suppressions = &SuppressionsService{http: transport}
 	client.Templates = &TemplatesService{http: transport}
+	client.Verifications = &VerificationsService{http: transport}
 	client.Webhooks = &WebhooksService{http: transport}
 	return client, nil
 }
